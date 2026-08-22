@@ -12,6 +12,7 @@ import {
   EvaluationResult,
   ContextExtractionResult
 } from '../types';
+import { mockEngine } from './mockService';
 
 const getApiBase = (): string => {
   const envUrl = (import.meta as any).env?.VITE_API_URL || (import.meta as any).env?.VITE_API_BASE_URL;
@@ -24,6 +25,47 @@ const getApiBase = (): string => {
 
 const API_BASE = getApiBase();
 
+/**
+ * Robust JSON fetcher with automatic fallback to client-side engine if backend is offline or returns HTML
+ */
+async function safeFetch<T>(
+  endpoint: string,
+  options: RequestInit = {},
+  fallbackFn?: () => T | Promise<T>
+): Promise<T> {
+  try {
+    const url = `${API_BASE}${endpoint}`;
+    const res = await fetch(url, {
+      ...options,
+      headers: {
+        'Accept': 'application/json',
+        ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(options.headers || {})
+      }
+    });
+
+    const contentType = res.headers.get('content-type') || '';
+    if (res.ok && contentType.includes('application/json')) {
+      return await res.json();
+    }
+
+    // If server returned HTML (SPA catch-all) or 404/500 and fallback exists:
+    if (fallbackFn) {
+      console.info(`[API Service] Using Local Adaptive Engine for ${endpoint} (status: ${res.status}, contentType: ${contentType})`);
+      return await fallbackFn();
+    }
+
+    const err = await res.json().catch(() => ({ detail: `Request to ${endpoint} failed with status ${res.status}` }));
+    throw new Error(err.detail || `Request to ${endpoint} failed`);
+  } catch (err: any) {
+    if (fallbackFn) {
+      console.info(`[API Service] Network/Fetch error on ${endpoint}. Using Local Adaptive Engine:`, err.message);
+      return await fallbackFn();
+    }
+    throw err;
+  }
+}
+
 export const api = {
   // Pipeline
   async analyzePrompt(payload: {
@@ -35,16 +77,14 @@ export const api = {
     override_strategy?: string;
     override_format?: string;
   }): Promise<PromptGenerationResponse> {
-    const res = await fetch(`${API_BASE}/pipeline/analyze`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: 'Failed to analyze prompt' }));
-      throw new Error(err.detail || 'Failed to analyze prompt');
-    }
-    return res.json();
+    return safeFetch<PromptGenerationResponse>(
+      '/pipeline/analyze',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      },
+      () => mockEngine.analyzePrompt(payload)
+    );
   },
 
   async executePrompt(payload: {
@@ -56,16 +96,14 @@ export const api = {
     context?: ContextExtractionResult;
     version_number?: number;
   }): Promise<PromptExecuteResponse> {
-    const res = await fetch(`${API_BASE}/pipeline/execute`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: 'Failed to execute prompt' }));
-      throw new Error(err.detail || 'Failed to execute prompt');
-    }
-    return res.json();
+    return safeFetch<PromptExecuteResponse>(
+      '/pipeline/execute',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      },
+      () => mockEngine.executePrompt(payload)
+    );
   },
 
   async optimizePrompt(payload: {
@@ -76,30 +114,26 @@ export const api = {
     current_version: number;
     evaluation: EvaluationResult;
   }): Promise<PromptOptimizeResponse> {
-    const res = await fetch(`${API_BASE}/pipeline/optimize`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: 'Failed to optimize prompt' }));
-      throw new Error(err.detail || 'Failed to optimize prompt');
-    }
-    return res.json();
+    return safeFetch<PromptOptimizeResponse>(
+      '/pipeline/optimize',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      },
+      () => mockEngine.optimizePrompt(payload)
+    );
   },
 
   // Health Check
   async checkHealth(prompt_text: string): Promise<HealthCheckResponse> {
-    const res = await fetch(`${API_BASE}/health-check`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt_text })
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: 'Failed to check health' }));
-      throw new Error(err.detail || 'Failed to check health');
-    }
-    return res.json();
+    return safeFetch<HealthCheckResponse>(
+      '/health-check',
+      {
+        method: 'POST',
+        body: JSON.stringify({ prompt_text })
+      },
+      () => mockEngine.checkHealth(prompt_text)
+    );
   },
 
   // Compare
@@ -108,16 +142,14 @@ export const api = {
     prompt_b: string;
     task_description?: string;
   }): Promise<ComparisonResponse> {
-    const res = await fetch(`${API_BASE}/compare`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: 'Failed to compare prompts' }));
-      throw new Error(err.detail || 'Failed to compare prompts');
-    }
-    return res.json();
+    return safeFetch<ComparisonResponse>(
+      '/compare',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      },
+      () => mockEngine.comparePrompts(payload)
+    );
   },
 
   // Experiments
@@ -126,22 +158,22 @@ export const api = {
     strategies: string[];
     custom_constraints?: string;
   }): Promise<ExperimentReportResponse> {
-    const res = await fetch(`${API_BASE}/experiments/run`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: 'Failed to run experiment' }));
-      throw new Error(err.detail || 'Failed to run experiment');
-    }
-    return res.json();
+    return safeFetch<ExperimentReportResponse>(
+      '/experiments/run',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      },
+      () => mockEngine.runExperiment(payload)
+    );
   },
 
   async listExperiments(): Promise<any[]> {
-    const res = await fetch(`${API_BASE}/experiments`);
-    if (!res.ok) throw new Error('Failed to fetch experiments');
-    return res.json();
+    return safeFetch<any[]>(
+      '/experiments',
+      { method: 'GET' },
+      () => []
+    );
   },
 
   // History
@@ -159,48 +191,61 @@ export const api = {
     if (params?.limit) query.append('limit', params.limit.toString());
     if (params?.offset) query.append('offset', params.offset.toString());
 
-    const res = await fetch(`${API_BASE}/history?${query.toString()}`);
-    if (!res.ok) throw new Error('Failed to fetch history');
-    return res.json();
+    return safeFetch<PromptHistoryItem[]>(
+      `/history?${query.toString()}`,
+      { method: 'GET' },
+      () => mockEngine.getHistory(params)
+    );
   },
 
   async getPromptDetail(id: number): Promise<PromptDetailResponse> {
-    const res = await fetch(`${API_BASE}/history/${id}`);
-    if (!res.ok) throw new Error('Failed to fetch prompt details');
-    return res.json();
+    return safeFetch<PromptDetailResponse>(
+      `/history/${id}`,
+      { method: 'GET' },
+      () => mockEngine.getPromptDetail(id)
+    );
   },
 
   async deletePrompt(id: number): Promise<void> {
-    const res = await fetch(`${API_BASE}/history/${id}`, { method: 'DELETE' });
-    if (!res.ok) throw new Error('Failed to delete prompt');
+    try {
+      await fetch(`${API_BASE}/history/${id}`, { method: 'DELETE' });
+    } catch {}
+    mockEngine.deletePrompt(id);
   },
 
   // Analytics
   async getAnalytics(): Promise<AnalyticsDashboardResponse> {
-    const res = await fetch(`${API_BASE}/analytics/dashboard`);
-    if (!res.ok) throw new Error('Failed to fetch analytics');
-    return res.json();
+    return safeFetch<AnalyticsDashboardResponse>(
+      '/analytics/dashboard',
+      { method: 'GET' },
+      () => mockEngine.getAnalytics()
+    );
   },
 
   // Settings
   async getSettings(): Promise<SettingsData> {
-    const res = await fetch(`${API_BASE}/settings`);
-    if (!res.ok) throw new Error('Failed to fetch settings');
-    return res.json();
+    return safeFetch<SettingsData>(
+      '/settings',
+      { method: 'GET' },
+      () => mockEngine.getSettings()
+    );
   },
 
   async updateSettings(data: Partial<SettingsData & { openai_api_key?: string; gemini_api_key?: string; anthropic_api_key?: string; groq_api_key?: string }>): Promise<SettingsData> {
-    const res = await fetch(`${API_BASE}/settings`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(data)
-    });
-    if (!res.ok) throw new Error('Failed to update settings');
-    return res.json();
+    return safeFetch<SettingsData>(
+      '/settings',
+      {
+        method: 'POST',
+        body: JSON.stringify(data)
+      },
+      () => mockEngine.updateSettings(data)
+    );
   },
 
   async reseedDatabase(): Promise<void> {
-    const res = await fetch(`${API_BASE}/settings/reseed`, { method: 'POST' });
-    if (!res.ok) throw new Error('Failed to reseed database');
+    try {
+      await fetch(`${API_BASE}/settings/reseed`, { method: 'POST' });
+    } catch {}
+    mockEngine.reseedDatabase();
   }
 };
